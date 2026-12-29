@@ -13,62 +13,85 @@ st.set_page_config(
     layout="centered"
 )
 
-st.title("🧠 Behavioral Guardrail & Regime Check")
+st.title("🧠 Behavioral Guardrail & Mood Check")
 st.caption(
-    "Quantitative baseline measuring crowd momentum, market fear (^VIX), "
-    "and rate pressure (^TNX). Does not read breaking news, earnings, or fundamentals."
+    "Measures everyday market fear, crowd excitement, big-money buying pressure, and interest rate stress "
+    "to help you avoid emotional mistakes. Does not read breaking news, earnings, or company fundamentals."
 )
+
+# Clear on-page rule for single-ticker input
+st.info("📌 **Rule:** Enter **ONLY ONE** stock symbol at a time (for example: `KO`, `AAPL`, `SPY`, or `D05.SI`).")
 
 # ---------------------------------------------------------
 # User Input & Single Action Button
 # ---------------------------------------------------------
 ticker_input = st.text_input(
-    label="Enter One Stock Ticker Symbol (e.g., KO, AAPL, SPY, D05.SI)",
+    label="Enter One Stock Symbol (Single Ticker Only)",
     value="KO",
-    max_chars=15
+    max_chars=15,
+    help="Type one stock ticker symbol without spaces, commas, or multiple symbols."
 )
 
-run_button = st.button("Run Behavioral & Regime Check", type="primary", use_container_width=True)
+run_button = st.button("Check Market Mood & Behavioral Risk", type="primary", use_container_width=True)
 
 # ---------------------------------------------------------
-# Core Model & Behavioral Logic
+# Core Model & 12-Parameter Behavioral Logic
 # ---------------------------------------------------------
 def analyze_ticker(ticker: str):
-    # Fetch 3 years of target stock + macro fear (^VIX) + yields (^TNX)
-    raw = yf.download([ticker, "^VIX", "^TNX"], period="3y", interval="1d", progress=False)["Close"]
-    
-    if raw.empty or ticker not in raw.columns:
-        return None, f"Could not find valid price data for '{ticker}'. Please check the ticker symbol."
+    tickers_to_fetch = list(set([ticker, "SPY", "^VIX", "^TNX"]))
+    raw = yf.download(tickers_to_fetch, period="3y", interval="1d", progress=False)
+
+    if raw.empty or "Close" not in raw or ticker not in raw["Close"].columns:
+        return None, f"Could not find valid price data for '{ticker}'. Please check the symbol and try again."
+
+    close_df = raw["Close"]
+    vol_df = raw["Volume"]
 
     df = pd.DataFrame({
-        "close": raw[ticker],
-        "vix": raw["^VIX"],
-        "tnx": raw["^TNX"]
+        "close": close_df[ticker],
+        "volume": vol_df[ticker],
+        "spy_close": close_df["SPY"],
+        "vix": close_df["^VIX"],
+        "tnx": close_df["^TNX"]
     }).ffill().dropna()
 
     if len(df) < 60:
-        return None, f"Not enough historical data for '{ticker}' to run the 3-year behavioral model."
+        return None, f"Not enough historical data for '{ticker}' to run the 3-year behavioral check."
 
-    # Engineer Multi-Factor Features
+    # 1. Price Momentum & Trend Parameters (4 features)
     df["ret_1d"] = df["close"].pct_change(1)
     df["ret_5d"] = df["close"].pct_change(5)
     df["ret_21d"] = df["close"].pct_change(21)
     df["sma_ratio"] = df["close"].rolling(10).mean() / df["close"].rolling(20).mean()
-    df["volatility"] = df["ret_1d"].rolling(15).std()
-    df["vix_ret_5d"] = df["vix"].pct_change(5)
-    df["vix_ratio"] = df["vix"] / df["vix"].rolling(20).mean()
-    df["tnx_diff_5d"] = df["tnx"].diff(5)
 
-    # 14-day RSI (Herd Momentum Gauge)
+    # 2. Stock Price Swings & Crowd Excitement / Panic (2 features)
+    df["volatility"] = df["ret_1d"].rolling(15).std()
     delta = df["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = -delta.clip(upper=0).rolling(14).mean()
     df["rsi"] = 100 - (100 / (1 + gain / (loss + 1e-9)))
+
+    # 3. Trading Activity & Big-Money Buying Pressure (2 features)
+    df["vol_ratio"] = df["volume"] / (df["volume"].rolling(20).mean() + 1e-9)
+    signed_vol = np.sign(df["ret_1d"]).fillna(0) * df["volume"]
+    obv = signed_vol.cumsum()
+    df["obv_trend"] = (obv - obv.rolling(10).mean()) / (df["volume"].rolling(10).mean() + 1e-9)
+
+    # 4. Stock Strength vs. Overall Market (1 feature)
+    df["spy_ret_5d"] = df["spy_close"].pct_change(5)
+    df["rel_strength_5d"] = df["ret_5d"] - df["spy_ret_5d"]
+
+    # 5. Broad Market Fear & Interest Rate Stress (3 features)
+    df["vix_ret_5d"] = df["vix"].pct_change(5)
+    df["vix_ratio"] = df["vix"] / df["vix"].rolling(20).mean()
+    df["tnx_diff_5d"] = df["tnx"].diff(5)
+
     df = df.dropna()
 
     feature_cols = [
         "ret_1d", "ret_5d", "ret_21d", "sma_ratio",
-        "volatility", "vix_ret_5d", "vix_ratio", "tnx_diff_5d", "rsi"
+        "volatility", "rsi", "vol_ratio", "obv_trend",
+        "rel_strength_5d", "vix_ret_5d", "vix_ratio", "tnx_diff_5d"
     ]
 
     latest_row = df.iloc[-1]
@@ -101,34 +124,44 @@ def analyze_ticker(ticker: str):
         pred_price = current_price * (1.0 + pred_ret)
         forecasts[label] = (pred_price, pred_ret * 100.0)
 
-    # Behavioral Regime Evaluation ("Should we worry?")
+    # Extract Latest Behavioral Readings
     rsi_val = float(latest_row["rsi"])
     vix_val = float(latest_row["vix"])
     vix_ratio_val = float(latest_row["vix_ratio"])
     tnx_diff_val = float(latest_row["tnx_diff_5d"])
+    vol_val = float(latest_row["volatility"]) * 100.0
+    vol_ratio_val = float(latest_row["vol_ratio"])
+    obv_trend_val = float(latest_row["obv_trend"])
+    rel_strength_val = float(latest_row["rel_strength_5d"]) * 100.0
+    sma_ratio_val = float(latest_row["sma_ratio"])
     pred_21d_pct = forecasts["1 Month (21 Days)"][1]
 
+    # Plain-English Behavioral Risk Evaluation ("Should we worry?")
     worry_flags = []
     if vix_val >= 25 or vix_ratio_val >= 1.20:
-        worry_flags.append("Elevated market fear (VIX is spiking above its 20-day average).")
+        worry_flags.append("Overall market fear is jumping well above normal levels.")
     if rsi_val >= 70:
-        worry_flags.append("Crowd FOMO / Overbought territory (14-day RSI > 70). High risk of short-term pullback.")
+        worry_flags.append("Crowd excitement is overheated (fear of missing out). High risk of a short-term pullback.")
     elif rsi_val <= 30:
-        worry_flags.append("Panic selling / Oversold territory (14-day RSI < 30). Crowd is capitulating.")
+        worry_flags.append("Heavy panic selling in this stock. The crowd is rushing for the exits.")
     if tnx_diff_val >= 0.20:
-        worry_flags.append("Bond yields (^TNX) jumped sharply over the past week, creating macro liquidity pressure.")
+        worry_flags.append("Interest rate pressure spiked over the past week, which often drags down stock prices.")
+    if vol_ratio_val >= 1.80 and float(latest_row["ret_1d"]) < 0:
+        worry_flags.append("Unusually high trading volume on a down day, showing strong selling pressure.")
+    if obv_trend_val < -2.0:
+        worry_flags.append("Money flow shows steady selling pressure behind recent price moves.")
     if pred_21d_pct <= -3.0:
-        worry_flags.append("Historical pattern baseline points to downside drag over the next 21 trading days.")
+        worry_flags.append("Historical patterns point to downward drag over the next month.")
 
     if len(worry_flags) >= 2 or vix_val >= 28:
         status = "HIGH WORRY"
-        summary = "High Behavioral Stress: Market fear or momentum extremes are elevated. Do not lump-sum; split entries into tranches."
+        summary = "High Emotional & Market Stress: Fear or crowd extremes are elevated. Avoid investing all at once—split your buying into smaller steps."
     elif len(worry_flags) == 1:
         status = "MODERATE CAUTION"
-        summary = "Mild Behavioral Caution: One stress or FOMO signal is active. Stick to your fundamental plan and avoid chasing."
+        summary = "Mild Caution: One warning sign is active. Stick to your research plan and avoid chasing sudden price jumps."
     else:
         status = "NO WORRY"
-        summary = "Calm Behavioral Regime: Volatility, yields, and crowd momentum are normal. Safe to follow your allocation sizing."
+        summary = "Calm Market Mood: Fear, interest rate pressure, and crowd behavior are steady. Safe to follow your normal investment sizing."
 
     return {
         "ticker": ticker,
@@ -138,6 +171,12 @@ def analyze_ticker(ticker: str):
         "rsi": rsi_val,
         "vix": vix_val,
         "vix_ratio": vix_ratio_val,
+        "tnx_diff": tnx_diff_val,
+        "volatility": vol_val,
+        "vol_ratio": vol_ratio_val,
+        "obv_trend": obv_trend_val,
+        "rel_strength": rel_strength_val,
+        "sma_ratio": sma_ratio_val,
         "status": status,
         "summary": summary,
         "flags": worry_flags
@@ -149,13 +188,14 @@ def analyze_ticker(ticker: str):
 if run_button:
     clean_ticker = ticker_input.strip().upper()
 
-    # Enforce strictly ONE ticker symbol
     if not clean_ticker:
-        st.warning("Please enter a ticker symbol first.")
-    elif any(sep in clean_ticker for sep in [" ", ",", ";", "/"]):
-        st.error("Please enter only ONE ticker symbol at a time (e.g., KO).")
+        st.warning("Please enter one stock symbol first.")
+    elif any(sep in clean_ticker for sep in [" ", ",", ";", "/", "&", "+"]):
+        st.error("❌ Multiple symbols detected. Please enter **ONLY ONE** stock symbol at a time (for example: `KO`).")
     else:
-        with st.spinner(f"Analyzing crowd behavior and 3-year macro patterns for {clean_ticker}..."):
+        currency_prefix = "S$" if clean_ticker.endswith(".SI") else "$"
+
+        with st.spinner(f"Checking market fear, crowd behavior, and 12 historical signals for {clean_ticker}..."):
             result, error_msg = analyze_ticker(clean_ticker)
 
         if error_msg:
@@ -164,7 +204,6 @@ if run_button:
             st.divider()
             st.subheader(f"Behavioral Verdict for {result['ticker']} (As of {result['last_date']})")
 
-            # 1. Behavioral "Should We Worry?" Banner
             if result["status"] == "NO WORRY":
                 st.success(f"**{result['status']}** — {result['summary']}")
             elif result["status"] == "MODERATE CAUTION":
@@ -173,29 +212,48 @@ if run_button:
                 st.error(f"**{result['status']}** — {result['summary']}")
 
             if result["flags"]:
-                st.markdown("**Active Behavioral Signals:**")
+                st.markdown("**What to Watch Out For Right Now:**")
                 for flag in result["flags"]:
                     st.markdown(f"- {flag}")
 
-            # 2. Crowd Psychology Gauges
-            st.markdown("### Crowd Psychology Gauges")
-            g1, g2, g3 = st.columns(3)
-            g1.metric("Current Price", f"${result['current_price']:.2f}")
-            g2.metric("14-Day RSI (Herd Mood)", f"{result['rsi']:.1f}", help="Above 70 = FOMO/Overbought | Below 30 = Panic/Oversold")
-            g3.metric("VIX Fear Ratio", f"{result['vix_ratio']:.2f}x", help="Above 1.20x means market fear is spiking above normal")
+            st.markdown("### Everyday Crowd Mood Gauges")
+            g1, g2, g3, g4 = st.columns(4)
+            g1.metric("Current Price", f"{currency_prefix}{result['current_price']:.2f}")
 
-            # 3. Quantitative Baseline Table
-            st.markdown("### Quantitative Price Baseline")
+            mood_label = "Overheated" if result["rsi"] >= 70 else ("Panicking" if result["rsi"] <= 30 else "Balanced")
+            g2.metric("Crowd Excitement", f"{result['rsi']:.0f} / 100", delta=mood_label, delta_color="off")
+
+            fear_label = "Spiking" if result["vix_ratio"] >= 1.2 else "Normal"
+            g3.metric("Market Fear Level", f"{result['vix_ratio']:.2f}x", delta=fear_label, delta_color="off")
+
+            vol_label = "Heavy Activity" if result["vol_ratio"] >= 1.5 else "Normal Activity"
+            g4.metric("Trading Volume", f"{result['vol_ratio']:.2f}x", delta=vol_label, delta_color="off")
+
+            st.markdown("### Historical Pattern Price Baseline")
             f_data = []
             for horizon, (price, pct) in result["forecasts"].items():
                 f_data.append({
-                    "Horizon": horizon,
-                    "Baseline Price": f"${price:.2f}",
-                    "Expected Move": f"{pct:+.2f}%"
-                })
-            st.table(pd.DataFrame(f_data))
-
-            st.info(
-                "**Guardrail Reminder:** Treat this output strictly as a behavioral and quantitative baseline, "
-                "not a guaranteed future price. Always pair it with your Fundamental Valuation and Allocation Sizing agents."
-            )
+Use code with caution.
+"Timeframe": horizon,
+"Baseline Price": f"{currency_prefix}{price:.2f}",
+"Expected Move": f"{pct:+.2f}%"
+})
+st.table(pd.DataFrame(f_data))
+with st.expander("View All 12 Behavioral & Market Signals Checked"):
+st.markdown(
+f"""
+- Short-Term Price Moves: 1-day, 1-week, and 1-month price changes
+- Trend Direction: {result['sma_ratio']:.3f} (10-day average price vs. 20-day average price)
+- Daily Price Chop: {result['volatility']:.2f}% average daily swing over 15 days
+- Crowd Excitement / Panic Score: {result['rsi']:.1f} out of 100 (above 70 = overheated; below 30 = panic)
+- Trading Activity Spike: {result['vol_ratio']:.2f}x compared to 20-day average volume
+- Big-Money Buying vs. Selling Flow: {result['obv_trend']:+.2f} (positive = accumulation; negative = distribution)
+- Performance vs. Overall Market (1 Week): {result['rel_strength']:+.2f}% ahead or behind the broad market
+- Market Fear Level & 5-Day Fear Change: {result['vix_ratio']:.2f}x of normal fear (raw fear index: {result['vix']:.1f})
+- Interest Rate Stress (5-Day Change): {result['tnx_diff']:+.3f} shift in 10-year bond yields
+"""
+)
+st.caption(
+"Guardrail Reminder: Treat this output strictly as a behavioral and historical baseline—not a guaranteed future price. "
+"Always combine it with your business valuation and position-sizing rules."
+)
