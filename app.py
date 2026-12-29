@@ -4,9 +4,6 @@ import pandas as pd
 import numpy as np
 from sklearn.ensemble import RandomForestRegressor
 
-# ---------------------------------------------------------
-# Page Configuration
-# ---------------------------------------------------------
 st.set_page_config(
     page_title="Behavioral Guardrail Agent",
     page_icon="🧠",
@@ -19,12 +16,8 @@ st.caption(
     "to help you avoid emotional mistakes. Does not read breaking news, earnings, or company fundamentals."
 )
 
-# Clear on-page rule for single-ticker input
 st.info("📌 **Rule:** Enter **ONLY ONE** stock symbol at a time (for example: `KO`, `AAPL`, `SPY`, or `D05.SI`).")
 
-# ---------------------------------------------------------
-# User Input & Single Action Button
-# ---------------------------------------------------------
 ticker_input = st.text_input(
     label="Enter One Stock Symbol (Single Ticker Only)",
     value="KO",
@@ -34,9 +27,6 @@ ticker_input = st.text_input(
 
 run_button = st.button("Check Market Mood & Behavioral Risk", type="primary", use_container_width=True)
 
-# ---------------------------------------------------------
-# Core Model & 12-Parameter Behavioral Logic
-# ---------------------------------------------------------
 def analyze_ticker(ticker: str):
     tickers_to_fetch = list(set([ticker, "SPY", "^VIX", "^TNX"]))
     raw = yf.download(tickers_to_fetch, period="3y", interval="1d", progress=False)
@@ -58,30 +48,25 @@ def analyze_ticker(ticker: str):
     if len(df) < 60:
         return None, f"Not enough historical data for '{ticker}' to run the 3-year behavioral check."
 
-    # 1. Price Momentum & Trend Parameters (4 features)
     df["ret_1d"] = df["close"].pct_change(1)
     df["ret_5d"] = df["close"].pct_change(5)
     df["ret_21d"] = df["close"].pct_change(21)
     df["sma_ratio"] = df["close"].rolling(10).mean() / df["close"].rolling(20).mean()
 
-    # 2. Stock Price Swings & Crowd Excitement / Panic (2 features)
     df["volatility"] = df["ret_1d"].rolling(15).std()
     delta = df["close"].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = -delta.clip(upper=0).rolling(14).mean()
     df["rsi"] = 100 - (100 / (1 + gain / (loss + 1e-9)))
 
-    # 3. Trading Activity & Big-Money Buying Pressure (2 features)
     df["vol_ratio"] = df["volume"] / (df["volume"].rolling(20).mean() + 1e-9)
     signed_vol = np.sign(df["ret_1d"]).fillna(0) * df["volume"]
     obv = signed_vol.cumsum()
     df["obv_trend"] = (obv - obv.rolling(10).mean()) / (df["volume"].rolling(10).mean() + 1e-9)
 
-    # 4. Stock Strength vs. Overall Market (1 feature)
     df["spy_ret_5d"] = df["spy_close"].pct_change(5)
     df["rel_strength_5d"] = df["ret_5d"] - df["spy_ret_5d"]
 
-    # 5. Broad Market Fear & Interest Rate Stress (3 features)
     df["vix_ret_5d"] = df["vix"].pct_change(5)
     df["vix_ratio"] = df["vix"] / df["vix"].rolling(20).mean()
     df["tnx_diff_5d"] = df["tnx"].diff(5)
@@ -99,7 +84,6 @@ def analyze_ticker(ticker: str):
     current_price = float(latest_row["close"])
     last_date = df.index[-1].strftime("%Y-%m-%d")
 
-    # Train Random Forest for 1D, 5D, and 21D Horizons
     horizons = {
         "Tomorrow (1 Day)": 1,
         "1 Week (5 Days)": 5,
@@ -124,7 +108,6 @@ def analyze_ticker(ticker: str):
         pred_price = current_price * (1.0 + pred_ret)
         forecasts[label] = (pred_price, pred_ret * 100.0)
 
-    # Extract Latest Behavioral Readings
     rsi_val = float(latest_row["rsi"])
     vix_val = float(latest_row["vix"])
     vix_ratio_val = float(latest_row["vix_ratio"])
@@ -136,7 +119,6 @@ def analyze_ticker(ticker: str):
     sma_ratio_val = float(latest_row["sma_ratio"])
     pred_21d_pct = forecasts["1 Month (21 Days)"][1]
 
-    # Plain-English Behavioral Risk Evaluation ("Should we worry?")
     worry_flags = []
     if vix_val >= 25 or vix_ratio_val >= 1.20:
         worry_flags.append("Overall market fear is jumping well above normal levels.")
@@ -182,9 +164,6 @@ def analyze_ticker(ticker: str):
         "flags": worry_flags
     }, None
 
-# ---------------------------------------------------------
-# Execution & Display Output
-# ---------------------------------------------------------
 if run_button:
     clean_ticker = ticker_input.strip().upper()
 
@@ -233,27 +212,16 @@ if run_button:
             f_data = []
             for horizon, (price, pct) in result["forecasts"].items():
                 f_data.append({
-Use code with caution.
-"Timeframe": horizon,
-"Baseline Price": f"{currency_prefix}{price:.2f}",
-"Expected Move": f"{pct:+.2f}%"
-})
-st.table(pd.DataFrame(f_data))
-with st.expander("View All 12 Behavioral & Market Signals Checked"):
-st.markdown(
-f"""
-- Short-Term Price Moves: 1-day, 1-week, and 1-month price changes
-- Trend Direction: {result['sma_ratio']:.3f} (10-day average price vs. 20-day average price)
-- Daily Price Chop: {result['volatility']:.2f}% average daily swing over 15 days
-- Crowd Excitement / Panic Score: {result['rsi']:.1f} out of 100 (above 70 = overheated; below 30 = panic)
-- Trading Activity Spike: {result['vol_ratio']:.2f}x compared to 20-day average volume
-- Big-Money Buying vs. Selling Flow: {result['obv_trend']:+.2f} (positive = accumulation; negative = distribution)
-- Performance vs. Overall Market (1 Week): {result['rel_strength']:+.2f}% ahead or behind the broad market
-- Market Fear Level & 5-Day Fear Change: {result['vix_ratio']:.2f}x of normal fear (raw fear index: {result['vix']:.1f})
-- Interest Rate Stress (5-Day Change): {result['tnx_diff']:+.3f} shift in 10-year bond yields
-"""
-)
-st.caption(
-"Guardrail Reminder: Treat this output strictly as a behavioral and historical baseline—not a guaranteed future price. "
-"Always combine it with your business valuation and position-sizing rules."
-)
+                    "Timeframe": horizon,
+                    "Baseline Price": f"{currency_prefix}{price:.2f}",
+                    "Expected Move": f"{pct:+.2f}%"
+                })
+            st.table(pd.DataFrame(f_data))
+
+            with st.expander("View All 12 Behavioral & Market Signals Checked"):
+                st.markdown(f"- **Short-Term Price Moves:** 1-day, 1-week, and 1-month price changes")
+                st.markdown(f"- **Trend Direction:** `{result['sma_ratio']:.3f}` (10-day average price vs. 20-day average price)")
+                st.markdown(f"- **Daily Price Chop:** `{result['volatility']:.2f}%` average daily swing over 15 days")
+                st.markdown(f"- **Crowd Excitement / Panic Score:** `{result['rsi']:.1f}` out of 100 (above 70 = overheated; below 30 = panic)")
+                st.markdown(f"- **Trading Activity Spike:** `{result['vol_ratio']:.2f}x` compared to 20-day average volume")
+                st.markdown(f"- **Big-Money Buying vs. Selling Flow:** `{result['obv_trend']:+.2f}` (positive = accumulation; negative = distribution)")
