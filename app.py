@@ -10,7 +10,7 @@ st.set_page_config(
     layout="centered"
 )
 
-st.title("🧠 Behavioral Guardrail & Mood Check")
+st.title("🧠 Behavioral Risk Protocol")
 st.caption(
     "Measures everyday market fear, crowd excitement, big-money buying pressure, and interest rate stress "
     "to help you avoid emotional mistakes. Does not read breaking news, earnings, or company fundamentals."
